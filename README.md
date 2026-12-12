@@ -25,41 +25,47 @@ elevated windows.
 
 Startup is registered as a **Task Scheduler** task running with highest
 privileges, which starts the app elevated at logon without a UAC prompt. A
-legacy HKCU `Run` entry, if present, is migrated to the task automatically.
+legacy HKCU `Run` entry or a non-elevated task is migrated automatically.
 
 ## Requirements
 
-- Windows 10/11
+- Windows 10/11 (x64)
 - An administrator account (UAC)
-- Go 1.20+ (any modern Go should work)
-
-## Build
-
-From repo root:
-
-```bash
-go mod tidy
-go build -ldflags="-H=windowsgui" -o igcapt.exe .
-```
-
-> The `windowsgui` flag builds a background app (no console window).
 
 ## Install
 
-1. Create a stable folder (recommended):
+Download `igcapt-setup-<version>.exe` from
+[Releases](https://github.com/discrimy/igcapt/releases) and run it. The installer:
 
-   * `Win + R` → `%LOCALAPPDATA%`
-   * Create folder: `CapsLangSwitch` (or `igcapt`)
-2. Copy `igcapt.exe` into that folder, e.g.:
+- installs to `C:\Program Files\igcapt`;
+- adds a Start Menu shortcut and an entry in **Apps & Features**;
+- offers **Start igcapt with Windows** (creates the elevated logon task);
+- removes a previous per-user install from `%LOCALAPPDATA%\igcapt`.
 
-   * `%LOCALAPPDATA%\CapsLangSwitch\igcapt.exe`
-3. Run the app and approve the UAC prompt.
-4. Right-click the tray icon → enable **Start with Windows**.
+Uninstall through **Settings → Apps → Installed apps → igcapt**.
+The portable `igcapt.exe` is attached to each release as well.
 
-### Updating
+The installer is not code-signed; Windows SmartScreen may show a warning.
 
-Replace the `.exe` **in the same folder** (exit the running instance first).
-If you moved the binary, toggle **Start with Windows** off and on again to refresh the stored path.
+## Build
+
+Requires Go 1.20+:
+
+```powershell
+go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist\igcapt.exe .
+```
+
+### Build the installer and release locally
+
+Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 1.1.0
+gh release create v1.1.0 dist\igcapt.exe dist\igcapt-setup-1.1.0.exe `
+  --title "igcapt v1.1.0" --generate-notes
+```
+
+There is no CI; releases are built and published from a local checkout.
 
 ## Usage tips
 

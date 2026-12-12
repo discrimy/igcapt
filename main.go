@@ -359,14 +359,18 @@ func relaunchElevated() bool {
 	if err != nil {
 		return false
 	}
+	verb := wstr("runas")
+	file := wstr(p)
 	r, _, _ := procShellExecuteW.Call(
 		0,
-		uintptr(unsafe.Pointer(wstr("runas"))),
-		uintptr(unsafe.Pointer(wstr(p))),
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(file)),
 		0,
 		0,
 		SW_SHOWNORMAL,
 	)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(file)
 	return r > 32
 }
 
