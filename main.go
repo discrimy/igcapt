@@ -70,6 +70,7 @@ const (
 	IDC_ARROW       = 32512
 
 	CW_USEDEFAULT = 0x80000000
+	SW_SHOWNORMAL = 1
 )
 
 // Menu command IDs
@@ -201,6 +202,7 @@ var (
 	procCheckMenuItem    = user32.NewProc("CheckMenuItem")
 
 	procShell_NotifyIconW = shell32.NewProc("Shell_NotifyIconW")
+	procShellExecuteW     = shell32.NewProc("ShellExecuteW")
 
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 
@@ -342,9 +344,31 @@ func removeTrayIcon() {
 	_, _, _ = procShell_NotifyIconW.Call(uintptr(NIM_DELETE), uintptr(unsafe.Pointer(&nid)))
 }
 
-// --------- Startup (Task Scheduler + HKCU Run fallback) ---------
+// --------- Startup (elevated Task Scheduler task) ---------
 
 func exePath() (string, error) { return os.Executable() }
+
+func isElevated() bool {
+	return windows.GetCurrentProcessToken().IsElevated()
+}
+
+// relaunchElevated starts a new instance of this executable via UAC.
+// Returns true when the elevated instance was launched.
+func relaunchElevated() bool {
+	p, err := exePath()
+	if err != nil {
+		return false
+	}
+	r, _, _ := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(wstr("runas"))),
+		uintptr(unsafe.Pointer(wstr(p))),
+		0,
+		0,
+		SW_SHOWNORMAL,
+	)
+	return r > 32
+}
 
 func schtasks(args ...string) (string, error) {
 	cmd := exec.Command("schtasks.exe", args...)
@@ -358,6 +382,11 @@ func isTaskEnabled() bool {
 	return err == nil
 }
 
+func taskIsElevated() bool {
+	out, err := schtasks("/Query", "/TN", taskName, "/XML")
+	return err == nil && strings.Contains(out, "<RunLevel>HighestAvailable</RunLevel>")
+}
+
 func enableTask() error {
 	p, err := exePath()
 	if err != nil {
@@ -368,7 +397,7 @@ func enableTask() error {
 		"/Create",
 		"/TN", taskName,
 		"/SC", "ONLOGON",
-		"/RL", "LIMITED",
+		"/RL", "HIGHEST",
 		"/TR", tr,
 		"/F",
 	)
@@ -397,20 +426,6 @@ func isRunKeyEnabled() bool {
 	return err == nil
 }
 
-func enableRunKey() error {
-	p, err := exePath()
-	if err != nil {
-		return err
-	}
-	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
-	if err != nil {
-		return err
-	}
-	defer k.Close()
-	val := `"` + p + `"`
-	return k.SetStringValue(runValueName, val)
-}
-
 func disableRunKey() error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
 	if err != nil {
@@ -426,20 +441,15 @@ func getStartupState() bool {
 	return isTaskEnabled() || isRunKeyEnabled()
 }
 
-// Enables startup: try Task Scheduler first; on access denied, fallback to HKCU Run.
+// Enables startup through an elevated scheduled task. HKCU Run is not used
+// because a medium-integrity instance cannot inject the switch hotkey into
+// elevated windows (UIPI drops SendInput).
 func enableStartup() (method string, err error) {
-	if err := enableTask(); err == nil {
-		return "Task Scheduler", nil
-	} else {
-		// If task creation denied, fallback to HKCU Run
-		// (Common in locked-down environments)
-		if err2 := enableRunKey(); err2 == nil {
-			return "HKCU Run", nil
-		} else {
-			// Return both errors
-			return "", errors.New("Task Scheduler failed:\n" + err.Error() + "\n\nHKCU Run failed:\n" + err2.Error())
-		}
+	if err := enableTask(); err != nil {
+		return "", errors.New("Task Scheduler failed:\n" + err.Error())
 	}
+	_ = disableRunKey()
+	return "Task Scheduler (highest privileges)", nil
 }
 
 func disableStartup() (method string, err error) {
@@ -710,6 +720,27 @@ func messageLoop() {
 
 func main() {
 	runtime.LockOSThread()
+
+	if !isElevated() {
+		if relaunchElevated() {
+			return
+		}
+		messageBox("igcapt",
+			"Administrator rights are required to switch the layout in elevated windows "+
+				"(for example, a terminal started as administrator).\n\n"+
+				"Continuing without elevation: Caps Lock will not switch the language there.")
+	}
+
+	// Migrate a legacy HKCU Run entry or a non-elevated scheduled task.
+	if isElevated() {
+		if isRunKeyEnabled() {
+			if enableTask() == nil {
+				_ = disableRunKey()
+			}
+		} else if isTaskEnabled() && !taskIsElevated() {
+			_ = enableTask()
+		}
+	}
 
 	// Detect startup state before menu checks
 	startWithWindows = getStartupState()
