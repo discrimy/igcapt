@@ -223,6 +223,10 @@ var (
 	enabled    = true
 	switchMode = ModeAltShift
 
+	trayIconAdded     bool
+	trayRetryActive   bool
+	taskbarCreatedMsg uint32
+
 	startWithWindows = false
 
 	menuRoot windows.Handle
