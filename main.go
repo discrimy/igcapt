@@ -42,6 +42,10 @@ const (
 	WM_COMMAND = 0x0111
 	WM_DESTROY = 0x0002
 	WM_CLOSE   = 0x0010
+	WM_TIMER   = 0x0113
+
+	TRAY_RETRY_TIMER_ID    = 1
+	TRAY_RETRY_INTERVAL_MS = 1000
 
 	// NotifyIcon
 	NIM_ADD    = 0x00000000
@@ -200,6 +204,10 @@ var (
 	procSetForegroundWnd = user32.NewProc("SetForegroundWindow")
 	procGetCursorPos     = user32.NewProc("GetCursorPos")
 	procCheckMenuItem    = user32.NewProc("CheckMenuItem")
+	procSetTimer         = user32.NewProc("SetTimer")
+	procKillTimer        = user32.NewProc("KillTimer")
+
+	procRegisterWindowMessageW = user32.NewProc("RegisterWindowMessageW")
 
 	procShell_NotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 	procShellExecuteW     = shell32.NewProc("ShellExecuteW")
@@ -336,12 +344,37 @@ func addTrayIcon() error {
 	return nil
 }
 
+// ensureTrayIcon adds the tray icon, or arms a timer to retry while the shell
+// is not ready yet (Explorer/taskbar starts after the logon trigger fires).
+func ensureTrayIcon() {
+	if trayIconAdded {
+		return
+	}
+	if err := addTrayIcon(); err != nil {
+		if !trayRetryActive {
+			r, _, _ := procSetTimer.Call(uintptr(hwnd), TRAY_RETRY_TIMER_ID, TRAY_RETRY_INTERVAL_MS, 0)
+			trayRetryActive = r != 0
+		}
+		return
+	}
+	trayIconAdded = true
+	stopTrayRetry()
+}
+
+func stopTrayRetry() {
+	if trayRetryActive {
+		_, _, _ = procKillTimer.Call(uintptr(hwnd), TRAY_RETRY_TIMER_ID)
+		trayRetryActive = false
+	}
+}
+
 func removeTrayIcon() {
 	var nid NOTIFYICONDATAW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = hwnd
 	nid.UID = 1
 	_, _, _ = procShell_NotifyIconW.Call(uintptr(NIM_DELETE), uintptr(unsafe.Pointer(&nid)))
+	trayIconAdded = false
 }
 
 // --------- Startup (elevated Task Scheduler task) ---------
@@ -619,6 +652,18 @@ func handleCommand(cmd uint32) {
 
 var wndProc = syscall.NewCallback(func(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 	switch msg {
+	case taskbarCreatedMsg:
+		// Explorer restarted: re-add the icon once the new taskbar is up.
+		trayIconAdded = false
+		ensureTrayIcon()
+		return 0
+
+	case WM_TIMER:
+		if uint32(wParam) == TRAY_RETRY_TIMER_ID {
+			ensureTrayIcon()
+			return 0
+		}
+
 	case WM_TRAYICON:
 		// Left click: toggle enabled. Right click: menu.
 		switch uint32(lParam) {
@@ -641,6 +686,7 @@ var wndProc = syscall.NewCallback(func(hWnd uintptr, msg uint32, wParam uintptr,
 		return 0
 
 	case WM_DESTROY:
+		stopTrayRetry()
 		removeTrayIcon()
 		if hHook != 0 {
 			_, _, _ = procUnhookWindowsHookEx.Call(uintptr(hHook))
@@ -754,12 +800,15 @@ func main() {
 	}
 	buildMenus()
 
-	if err := addTrayIcon(); err != nil {
-		panic(err)
-	}
+	// Install the hook before the tray icon so Caps Lock works as soon as the
+	// desktop is available, even while Explorer is still starting.
 	if err := installHook(); err != nil {
 		panic(err)
 	}
+
+	msgID, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(wstr("TaskbarCreated"))))
+	taskbarCreatedMsg = uint32(msgID)
+	ensureTrayIcon()
 
 	messageLoop()
 }
