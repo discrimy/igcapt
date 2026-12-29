@@ -96,13 +96,10 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
-  AppExe: String;
-  TaskParams: String;
-  WantAutostart: Boolean;
+  WantAutostart, Started: Boolean;
 begin
   if CurStep = ssPostInstall then
   begin
-    AppExe := ExpandConstant('{app}\{#MyAppExeName}');
     WantAutostart := WizardIsTaskSelected('autostart');
     // A silent upgrade without /TASKS must not turn off an existing autostart.
     if not WantAutostart and WizardSilent and ExistingAutostart then
@@ -114,36 +111,27 @@ begin
     if WantAutostart then
     begin
       Log('igcapt: autostart selected');
-      // Recreate the task so an upgrade always points at this installation.
-      Exec(ExpandConstant('{sys}\schtasks.exe'), '/Delete /TN igcapt /F',
+      Started := Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--register-startup',
         '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Log('igcapt: task delete code ' + IntToStr(ResultCode));
-      TaskParams := '/Create /TN igcapt /SC ONLOGON /RL HIGHEST /TR "\"' + AppExe + '\"" /F';
-      Log('igcapt: ' + TaskParams);
-      if Exec(ExpandConstant('{sys}\schtasks.exe'), TaskParams,
-        '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-        Log('igcapt: task create code ' + IntToStr(ResultCode))
+      if Started then
+        Log('igcapt: startup registration exit code ' + IntToStr(ResultCode))
       else
-        Log('igcapt: task create exec failed, code ' + IntToStr(ResultCode));
-      if ResultCode = 0 then
+        Log('igcapt: startup registration exec failed, code ' + IntToStr(ResultCode));
+      if not Started or (ResultCode <> 0) then
       begin
-        Exec(ExpandConstant('{sys}\reg.exe'),
-          'delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v igcapt /f',
-          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-        DelTree(ExpandConstant('{localappdata}\igcapt'), True, True, True);
-      end
-      else
         Log('igcapt: keeping the legacy per-user install.');
+        Exit;
+      end;
     end
     else
     begin
       Log('igcapt: autostart not selected');
       Exec(ExpandConstant('{sys}\schtasks.exe'), '/Delete /TN igcapt /F',
         '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Exec(ExpandConstant('{sys}\reg.exe'),
-        'delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v igcapt /f',
-        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      DelTree(ExpandConstant('{localappdata}\igcapt'), True, True, True);
     end;
+    Exec(ExpandConstant('{sys}\reg.exe'),
+      'delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v igcapt /f',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    DelTree(ExpandConstant('{localappdata}\igcapt'), True, True, True);
   end;
 end;

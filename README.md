@@ -24,8 +24,10 @@ elevated windows.
 ### Start with Windows
 
 Startup is registered as a **Task Scheduler** task running with highest
-privileges, which starts the app elevated at logon without a UAC prompt. A
-legacy HKCU `Run` entry or a non-elevated task is migrated automatically.
+privileges, which starts the app elevated at logon without a UAC prompt.
+The task has no time limit, so Windows won't stop igcapt after 72 hours.
+On launch, igcapt migrates legacy HKCU `Run` entries and updates enabled
+tasks that lack elevation or still have a time limit.
 
 ## Requirements
 
@@ -60,9 +62,9 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist\igcapt.exe .
 Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 1.1.0
-gh release create v1.1.0 dist\igcapt.exe dist\igcapt-setup-1.1.0.exe `
-  --title "igcapt v1.1.0" --generate-notes
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 1.1.2
+gh release create v1.1.2 dist\igcapt.exe dist\igcapt-setup-1.1.2.exe `
+  --title "igcapt v1.1.2" --generate-notes
 ```
 
 There is no CI; releases are built and published from a local checkout.

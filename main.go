@@ -423,28 +423,64 @@ func isTaskEnabled() bool {
 	return err == nil
 }
 
-func taskIsElevated() bool {
-	out, err := schtasks("/Query", "/TN", taskName, "/XML")
-	return err == nil && strings.Contains(out, "<RunLevel>HighestAvailable</RunLevel>")
+func taskNeedsMigration(definition string) bool {
+	// schtasks omits the default 72-hour limit. Trigger limits are independent.
+	_, settings, _ := strings.Cut(definition, "<Settings>")
+	settings, _, _ = strings.Cut(settings, "</Settings>")
+	return !strings.Contains(settings, "<Enabled>false</Enabled>") &&
+		(!strings.Contains(definition, "<RunLevel>HighestAvailable</RunLevel>") ||
+			!strings.Contains(settings, "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"))
 }
 
-func enableTask() error {
+// Keep the elevated task definition in memory. Pass paths as data, not script text.
+const startupTaskScript = `
+$ErrorActionPreference = 'Stop'
+$scheduler = New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$folder = $scheduler.GetFolder('\')
+
+function Get-StartupDefinition($existing) {
+    if ($null -ne $existing) {
+        if (!$existing.Settings.Enabled -or $existing.Actions.Count -ne 1 -or
+            $existing.Actions.Item(1).Path.Trim('"') -ine $env:IGCAPT_EXE) { return }
+        $task = $existing
+    } else {
+        $task = $scheduler.NewTask(0)
+        $task.Principal.UserId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $task.Principal.LogonType = 3 # Interactive token
+        $null = $task.Triggers.Create(9) # Logon
+        $task.Actions.Create(0).Path = $env:IGCAPT_EXE
+    }
+    $task.Principal.RunLevel = 1 # Highest available
+    $task.Settings.ExecutionTimeLimit = 'PT0S'
+    return $task
+}
+`
+
+func registerTask(migrate bool) error {
 	p, err := exePath()
 	if err != nil {
 		return err
 	}
-	tr := `"` + p + `"`
-	out, err := schtasks(
-		"/Create",
-		"/TN", taskName,
-		"/SC", "ONLOGON",
-		"/RL", "HIGHEST",
-		"/TR", tr,
-		"/F",
-	)
+	system, err := windows.GetSystemDirectory()
 	if err != nil {
-		// propagate detailed output in error text
-		return errors.New(strings.TrimSpace(out))
+		return err
+	}
+	script := startupTaskScript
+	if migrate {
+		script += `$existing = $folder.GetTask('` + taskName + `').Definition`
+	}
+	script += `
+$task = Get-StartupDefinition $existing
+if ($null -ne $task) {
+    $null = $folder.RegisterTaskDefinition('` + taskName + `', $task, 6, $null, $null, 3, $null)
+}`
+	cmd := exec.Command(system+`\WindowsPowerShell\v1.0\powershell.exe`, "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.Env = append(os.Environ(), "IGCAPT_EXE="+p)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return errors.Join(err, errors.New(strings.TrimSpace(string(out))))
 	}
 	return nil
 }
@@ -486,7 +522,7 @@ func getStartupState() bool {
 // because a medium-integrity instance cannot inject the switch hotkey into
 // elevated windows (UIPI drops SendInput).
 func enableStartup() (method string, err error) {
-	if err := enableTask(); err != nil {
+	if err := registerTask(false); err != nil {
 		return "", errors.New("Task Scheduler failed:\n" + err.Error())
 	}
 	_ = disableRunKey()
@@ -773,6 +809,13 @@ func messageLoop() {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--register-startup" {
+		if !isElevated() || registerTask(false) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+
 	runtime.LockOSThread()
 
 	if !isElevated() {
@@ -785,14 +828,13 @@ func main() {
 				"Continuing without elevation: Caps Lock will not switch the language there.")
 	}
 
-	// Migrate a legacy HKCU Run entry or a non-elevated scheduled task.
 	if isElevated() {
 		if isRunKeyEnabled() {
-			if enableTask() == nil {
+			if registerTask(false) == nil {
 				_ = disableRunKey()
 			}
-		} else if isTaskEnabled() && !taskIsElevated() {
-			_ = enableTask()
+		} else if definition, err := schtasks("/Query", "/TN", taskName, "/XML"); err == nil && taskNeedsMigration(definition) {
+			_ = registerTask(true)
 		}
 	}
 
